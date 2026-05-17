@@ -1,0 +1,97 @@
+name: Build releases
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Windows x86_64 — single-file .exe, no console window.
+          - target: windows-x86_64
+            os: windows-latest
+            pyinstaller_args: --onefile --windowed --name AlignSubs align_subs_gui.py
+            built_path: dist/AlignSubs.exe
+            asset: AlignSubs-windows-x86_64.exe
+            package_cmd: mv dist/AlignSubs.exe AlignSubs-windows-x86_64.exe
+
+          # macOS Apple Silicon (arm64) — .app bundle, zipped with `ditto`
+          # to preserve macOS metadata.
+          - target: macos-arm64
+            os: macos-latest
+            pyinstaller_args: --windowed --name AlignSubs align_subs_gui.py
+            built_path: dist/AlignSubs.app
+            asset: AlignSubs-macos-arm64.zip
+            package_cmd: ditto -c -k --keepParent dist/AlignSubs.app AlignSubs-macos-arm64.zip
+
+          # macOS Intel (x86_64).
+          - target: macos-x86_64
+            os: macos-15-intel
+            pyinstaller_args: --windowed --name AlignSubs align_subs_gui.py
+            built_path: dist/AlignSubs.app
+            asset: AlignSubs-macos-x86_64.zip
+            package_cmd: ditto -c -k --keepParent dist/AlignSubs.app AlignSubs-macos-x86_64.zip
+
+          # Linux x86_64 — single ELF binary. Built on Ubuntu 22.04 (glibc
+          # 2.35) for broad compat with current distros.
+          - target: linux-x86_64
+            os: ubuntu-22.04
+            pyinstaller_args: --onefile --name AlignSubs align_subs_gui.py
+            built_path: dist/AlignSubs
+            asset: AlignSubs-linux-x86_64
+            package_cmd: mv dist/AlignSubs AlignSubs-linux-x86_64 && chmod +x AlignSubs-linux-x86_64
+
+    permissions:
+      contents: write
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # The GitHub-hosted Ubuntu Python doesn't include the Tk system
+      # libraries by default; install them so PyInstaller can bundle them.
+      - name: Install Tk on Linux
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y python3-tk
+
+      - name: Sanity-check tkinter
+        run: python -c "import tkinter; print('tkinter version:', tkinter.TkVersion)"
+
+      - name: Run unit tests
+        run: python -m unittest discover -s tests
+
+      - name: Install PyInstaller
+        run: python -m pip install --upgrade pip pyinstaller
+
+      - name: Build standalone executable
+        run: pyinstaller ${{ matrix.pyinstaller_args }}
+
+      - name: Package for release
+        shell: bash
+        run: ${{ matrix.package_cmd }}
+
+      - name: Upload artifact (for non-tag runs)
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}
+
+      - name: Attach to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ matrix.asset }}
+          generate_release_notes: true
